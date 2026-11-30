@@ -317,7 +317,7 @@ export async function GET(request: NextRequest) {
 
     const loadTime = Date.now() - startTime;
     const withPrice = transformedProducts.filter((p) => (p.base_price || p.sale_price) > 0).length;
-    const withStock = transformedProducts.filter((p) => p.stock?.totalStock > 0 || (p.product_variations || []).some((v: any) => v.stock?.totalStock > 0)).length;
+    const withStock = transformedProducts.filter((p) => (p.stock?.totalStock ?? 0) > 0 || (p.product_variations || []).some((v: any) => (v.stock?.totalStock ?? 0) > 0)).length;
     console.log(`✅ Products page ${page} loaded in ${loadTime}ms | ${transformedProducts.length} items | light=${light} | ${withPrice} with price | ${withStock} with stock`);
     
     // Track performance metrics

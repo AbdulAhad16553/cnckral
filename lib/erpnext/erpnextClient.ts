@@ -168,102 +168,149 @@ async createSalesOrder(data: any): Promise<ERPNextResponse<any>> {
     }
   }
 
+  /**
+   * Page through a list so the catalog is a handful of ERP calls,
+   * not one request per template.
+   */
+  private async getListAll<T>(
+    doctype: string,
+    filters: Record<string, any> | any[] | undefined,
+    fields: string[],
+    pageSize = 500
+  ): Promise<{ data: T[]; ok: boolean }> {
+    const all: T[] = [];
+    let offset = 0;
+
+    for (let page = 0; page < 40; page++) {
+      const res = await this.getList<T>(doctype, filters, fields, pageSize, offset);
+      if ((res.status && res.status >= 400) || !res.data) {
+        return { data: all, ok: page > 0 };
+      }
+      if (res.data.length === 0) break;
+      all.push(...res.data);
+      if (res.data.length < pageSize) break;
+      offset += pageSize;
+    }
+
+    return { data: all, ok: true };
+  }
+
   // ========================================
   // 🔹 Fetch All Products (with Variants + Prices + Item Group)
   // ========================================
   async getDetailedProducts(): Promise<ERPNextResponse<any[]>> {
     try {
-      // 1️⃣ Fetch items
-      const { data: items } = await this.getList<any>(
-        "Item",
-        {},
-        [
-          "name",
-          "item_name",
-          "item_group",
-          "image",
-          "description",
-          "stock_uom",
-          "has_variants",
-          "variant_of",
-          "attributes",
-          "disabled",
-          "standard_rate",
-          "custom_is_website_item",
-          // needed to classify Machines vs Parts
-          "custom_quotation_item",
-          "_user_tags",
-        ],
-        1000
-      );
+      const itemFields = [
+        "name",
+        "item_name",
+        "item_group",
+        "image",
+        "description",
+        "stock_uom",
+        "has_variants",
+        "variant_of",
+        "attributes",
+        "disabled",
+        "standard_rate",
+        "custom_is_website_item",
+        "custom_quotation_item",
+        "_user_tags",
+      ];
+      const variantFields = [
+        "name",
+        "item_name",
+        "variant_of",
+        "image",
+        "stock_uom",
+        "description",
+        "attributes",
+        "standard_rate",
+        "custom_is_website_item",
+        "custom_quotation_item",
+        "_user_tags",
+      ];
 
-      if (!items) return { data: [] };
+      // Parents, categories, and every variant in parallel — a few list calls, not one per template.
+      const [itemsResult, groupsResult, variantsResult] = await Promise.all([
+        this.getListAll<any>("Item", {}, itemFields),
+        this.getItemGroups(),
+        this.getListAll<any>("Item", [["variant_of", "is", "set"]], variantFields),
+      ]);
 
-      // 2️⃣ Fetch item groups to attach group name/image
-      const { data: groups } = await this.getItemGroups();
-      const groupMap = (groups || []).reduce((map: any, g: any) => {
+      const items = itemsResult.data;
+      if (!itemsResult.ok && items.length === 0) return { data: [] };
+
+      const groupMap = (groupsResult.data || []).reduce((map: any, g: any) => {
         map[g.name] = g;
         return map;
       }, {});
 
-      // Filter out items flagged as website-only hidden
-      const visibleItems = (items || []).filter(
+      const visibleItems = items.filter(
         (item: any) => Number(item.custom_is_website_item) !== 1
       );
 
-      // 3️⃣ Process all items
+      const variantsByParent = new Map<string, any[]>();
+      const seenVariant = new Set<string>();
+      if (variantsResult.ok) {
+        for (const variant of variantsResult.data) {
+          if (Number(variant.custom_is_website_item) === 1) continue;
+          if (!variant.variant_of || !variant.name || seenVariant.has(variant.name)) continue;
+          seenVariant.add(variant.name);
+          const list = variantsByParent.get(variant.variant_of) || [];
+          list.push({
+            ...variant,
+            price: variant.standard_rate || null,
+            currency: "PKR",
+          });
+          variantsByParent.set(variant.variant_of, list);
+        }
+      }
+
+      const templateCount = visibleItems.filter((item: any) => item.has_variants).length;
+      const batchVariantsOk =
+        variantsResult.ok && (variantsByParent.size > 0 || templateCount === 0);
+
+      const withGroup = (item: any, variants?: any[]) => {
+        const groupInfo = groupMap[item.item_group] || {};
+        return {
+          ...item,
+          item_group_name: groupInfo.item_group_name,
+          item_group_image: groupInfo.image,
+          ...(item.has_variants
+            ? { variants: variants || [] }
+            : { price: item.standard_rate || null, currency: "PKR" }),
+        };
+      };
+
+      if (batchVariantsOk) {
+        return {
+          data: visibleItems.map((item: any) =>
+            withGroup(item, item.has_variants ? variantsByParent.get(item.name) || [] : undefined)
+          ),
+        };
+      }
+
+      // Fallback when the batched variant filter is rejected by this ERPNext site.
       const detailedItems = await Promise.all(
-        visibleItems.map(async (item) => {
-          const groupInfo = groupMap[item.item_group] || {};
+        visibleItems.map(async (item: any) => {
+          if (!item.has_variants) return withGroup(item);
 
-          if (item.has_variants) {
-            // Fetch variant items
-            const { data: variants } = await this.getList<any>(
-              "Item",
-              { variant_of: item.name },
-              [
-                "name",
-                "item_name",
-                "image",
-                "stock_uom",
-                "description",
-                "attributes",
-                "standard_rate",
-                "custom_is_website_item",
-                // also expose quotation flag on variants
-                "custom_quotation_item",
-                "_user_tags",
-              ],
-              500
-            );
+          const { data: variants } = await this.getList<any>(
+            "Item",
+            { variant_of: item.name },
+            variantFields,
+            500
+          );
 
-            // Add prices to variants using standard_rate
-            const variantsWithPrices = (variants || [])
-              .filter((variant) => Number(variant.custom_is_website_item) !== 1)
-              .map((variant) => {
-              return {
-                ...variant,
-                price: variant.standard_rate || null,
-                currency: "PKR", // Default currency
-              };
-            });
+          const variantsWithPrices = (variants || [])
+            .filter((variant) => Number(variant.custom_is_website_item) !== 1)
+            .map((variant) => ({
+              ...variant,
+              price: variant.standard_rate || null,
+              currency: "PKR",
+            }));
 
-            return {
-              ...item,
-              item_group_name: groupInfo.item_group_name,
-              item_group_image: groupInfo.image,
-              variants: variantsWithPrices,
-            };
-          } else {
-            // Use standard_rate for single item
-            return {
-              ...item,
-              item_group_name: groupInfo.item_group_name,
-              item_group_image: groupInfo.image,
-              price: item.standard_rate || null,
-              currency: "PKR", // Default currency
-            };
-          }
+          return withGroup(item, variantsWithPrices);
         })
       );
 

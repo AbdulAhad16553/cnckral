@@ -7,7 +7,7 @@ import AnimatedSkeleton from "../segments/AnimatedSkeleton";
 /**
  * Skeleton for the machine page.
  * Uses the same layout as the machine page: single column, list view with
- * machine cards (tall image on top, quotation layout).
+ * machine cards (image on the left, quotation details on the right).
  */
 const MachinePageSkeleton = () => {
   return (

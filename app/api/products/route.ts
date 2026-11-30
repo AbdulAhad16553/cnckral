@@ -6,6 +6,101 @@ import { trackPaginationPerformance, trackPaginationCacheHit, trackPaginationCac
 import { getErpnextImageUrl, getCatalogThumbnailSrc } from '@/lib/erpnextImageUtils';
 import { parseErpTags } from '@/lib/erpnext/tags';
 
+const PRICE_STOCK_CHUNK = 80;
+
+function chunkCodes(codes: string[], size: number): string[][] {
+  const chunks: string[][] = [];
+  for (let i = 0; i < codes.length; i += size) chunks.push(codes.slice(i, i + size));
+  return chunks;
+}
+
+/** One Item Price query per chunk instead of one ERP call per SKU. */
+async function loadPriceMap(itemCodes: string[]) {
+  const priceMap = new Map<string, { price_list_rate: number; currency: string }>();
+  const missing: string[] = [];
+
+  for (const itemCode of itemCodes) {
+    const cached = priceCache.get(`price-${itemCode}`);
+    if (cached) priceMap.set(itemCode, cached);
+    else missing.push(itemCode);
+  }
+
+  await Promise.all(
+    chunkCodes(missing, PRICE_STOCK_CHUNK).map(async (codes) => {
+      try {
+        const { data: prices } = await erpnextClient.getItemPricesBatch(codes);
+        const seen = new Set<string>();
+        for (const row of prices || []) {
+          if (!row?.item_code || seen.has(row.item_code)) continue;
+          seen.add(row.item_code);
+          const priceData = {
+            price_list_rate: row.price_list_rate || 0,
+            currency: row.currency || 'PKR',
+          };
+          priceCache.set(`price-${row.item_code}`, priceData, 15 * 60 * 1000);
+          priceMap.set(row.item_code, priceData);
+        }
+        for (const code of codes) {
+          if (priceMap.has(code)) continue;
+          const priceData = { price_list_rate: 0, currency: 'PKR' };
+          priceCache.set(`price-${code}`, priceData, 15 * 60 * 1000);
+          priceMap.set(code, priceData);
+        }
+      } catch {
+        for (const code of codes) {
+          if (!priceMap.has(code)) {
+            priceMap.set(code, { price_list_rate: 0, currency: 'PKR' });
+          }
+        }
+      }
+    })
+  );
+
+  return priceMap;
+}
+
+/** One Bin query per chunk instead of one ERP call per SKU. */
+async function loadStockMap(itemCodes: string[]) {
+  const stockMap = new Map<string, { totalStock: number; bins: any[] } | null>();
+  const missing: string[] = [];
+
+  for (const itemCode of itemCodes) {
+    const cached = stockCache.get(`stock-${itemCode}`);
+    if (cached !== null && cached !== undefined) stockMap.set(itemCode, cached);
+    else missing.push(itemCode);
+  }
+
+  await Promise.all(
+    chunkCodes(missing, PRICE_STOCK_CHUNK).map(async (codes) => {
+      try {
+        const { data: stockData } = await erpnextClient.getItemStockBatch(codes);
+        const binsByItem = new Map<string, any[]>();
+        for (const row of stockData || []) {
+          if (!row?.item_code) continue;
+          const list = binsByItem.get(row.item_code) || [];
+          list.push(row);
+          binsByItem.set(row.item_code, list);
+        }
+        for (const code of codes) {
+          const bins = binsByItem.get(code) || [];
+          const stockInfo = {
+            totalStock: bins.reduce((t: number, b: any) => t + (b.actual_qty || 0), 0),
+            bins,
+          };
+          stockCache.set(`stock-${code}`, stockInfo, 2 * 60 * 1000);
+          stockMap.set(code, stockInfo);
+        }
+      } catch {
+        for (const code of codes) {
+          if (!stockMap.has(code)) stockMap.set(code, null);
+        }
+      }
+    })
+  );
+
+  return stockMap;
+}
+
 export async function GET(request: NextRequest) {
   try {
     const startTime = Date.now();
@@ -22,7 +117,7 @@ export async function GET(request: NextRequest) {
 
     const quoteFilter = mode === 'machine' ? 1 : mode === 'parts' ? 0 : undefined;
     
-    const cacheKey = `products-page-${page}-limit-${limit}-mode-${mode}-light-${light ? '1' : '0'}`;
+    const cacheKey = `products-page-${page}-limit-${limit}-mode-${mode}-light-${light ? '1' : '0'}-v2`;
     const cachedProducts = nocache ? null : productCache.get(cacheKey);
     
     if (cachedProducts) {
@@ -53,53 +148,12 @@ export async function GET(request: NextRequest) {
     );
     const allItemCodes = [...new Set([...productCodes, ...variantCodes])];
 
-    // Fetch prices per item (batch "in" filter may not work in all ERPNext versions)
-    const pricePromises = allItemCodes.map(async (itemCode) => {
-      const cacheKey = `price-${itemCode}`;
-      const cached = priceCache.get(cacheKey);
-      if (cached) return { itemCode, price: cached };
-      try {
-        const { data: prices } = await erpnextClient.getList<any>(
-          "Item Price",
-          { item_code: itemCode },
-          ["price_list_rate", "currency"],
-          1
-        );
-        const priceData = prices && prices.length > 0
-          ? { price_list_rate: prices[0].price_list_rate || 0, currency: prices[0].currency || 'PKR' }
-          : { price_list_rate: 0, currency: 'PKR' };
-        priceCache.set(cacheKey, priceData, 15 * 60 * 1000);
-        return { itemCode, price: priceData };
-      } catch {
-        return { itemCode, price: { price_list_rate: 0, currency: 'PKR' } };
-      }
-    });
-
-    // Fetch stock per item (reliable across ERPNext versions)
-    const stockPromises = allItemCodes.map(async (itemCode) => {
-      const ckey = `stock-${itemCode}`;
-      const cached = stockCache.get(ckey);
-      // Only use cache when we have a definite cached result (truthy = has stock data; we don't cache null to avoid ambiguity)
-      if (cached !== null && cached !== undefined) return { itemCode, stock: cached };
-      try {
-        const { data: stockData } = await erpnextClient.getItemStock(itemCode);
-        const stockInfo = stockData && stockData.length > 0
-          ? { totalStock: stockData.reduce((t: number, b: any) => t + (b.actual_qty || 0), 0), bins: stockData }
-          : null;
-        stockCache.set(ckey, stockInfo, 2 * 60 * 1000);
-        return { itemCode, stock: stockInfo };
-      } catch {
-        return { itemCode, stock: null };
-      }
-    });
-
-    const [priceResults, stockResults] = await Promise.all([
-      Promise.all(pricePromises),
-      Promise.all(stockPromises),
+    // Light home/catalog requests still need real prices and stock, but in a few
+    // batched ERP calls (krallaser-style), not one round trip per item.
+    const [priceMap, stockMap] = await Promise.all([
+      loadPriceMap(allItemCodes),
+      loadStockMap(allItemCodes),
     ]);
-
-    const priceMap = new Map(priceResults.map((r) => [r.itemCode, r.price]));
-    const stockMap = new Map(stockResults.map((r) => [r.itemCode, r.stock]));
 
     // Transform ERPNext products to match frontend interface
     const transformedProducts = products.map((product, index) => {
@@ -219,7 +273,11 @@ export async function GET(request: NextRequest) {
       };
 
       // Light list: essentials for cards/filters only. Full HTML lives on PDP (/api/product/[slug]).
+      // Machine cards still need the description preview used on /machine.
       if (light) {
+        if (mode === "machine" && product.description) {
+          return { ...base, short_description: product.description };
+        }
         return base;
       }
 

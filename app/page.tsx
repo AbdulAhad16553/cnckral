@@ -41,9 +41,18 @@ export const metadata: Metadata = {
 export default async function Home() {
   const fullStoreUrl = await getRequestOrigin();
 
-  const response = await fetch(`${fullStoreUrl}/api/fetchStore`, {
+  // Store metadata and the first product page do not depend on each other.
+  // Krallaser paints the grid from this first page; overlap the two fetches.
+  const catalogLimit = 24;
+  const storeResponsePromise = fetch(`${fullStoreUrl}/api/fetchStore`, {
     next: { revalidate: 300 },
   });
+  const productsResponsePromise = fetch(
+    `${fullStoreUrl}/api/products?page=1&limit=${catalogLimit}&light=1`,
+    { next: { revalidate: 60 } }
+  );
+
+  const response = await storeResponsePromise;
   const data = await response.json();
   const storeId = data?.store?.stores[0].id;
   const companyId = data?.store?.stores[0].company_id;
@@ -52,7 +61,11 @@ export default async function Home() {
     ? data?.store?.stores[0].store_detail?.currency
     : "Rs.";
 
-  const { categories } = await getCategories(storeId);
+  // Categories only need the store id, so they run while the product page is still loading.
+  const [{ categories }, firstResponse] = await Promise.all([
+    getCategories(storeId),
+    productsResponsePromise,
+  ]);
 
   const normalizeImagePath = (path?: string | null) => {
     if (!path) return undefined;
@@ -140,17 +153,11 @@ export default async function Home() {
   };
 
   // First paint only needs one page of products; infinite scroll loads more client-side.
-  const catalogLimit = 24;
   let featuredProduct = null;
   const homeProducts: any[] = [];
   let homeCatalogTotalProducts = 0;
 
   try {
-    const firstResponse = await fetch(
-      `${fullStoreUrl}/api/products?page=1&limit=${catalogLimit}&light=1`,
-      { next: { revalidate: 60 } }
-    );
-
     if (firstResponse.ok) {
       const firstData = await firstResponse.json();
       const products = firstData.products || [];

@@ -362,12 +362,20 @@ const PaginatedProducts: React.FC<PaginatedProductsProps> = ({
           }
 
           if (viewMode === "list") {
-            // Dedicated, taller, image-on-top layout for machine quotation items
+            // Horizontal quotation card: image left, details and price right
             if (isMachineQuoteLayout) {
+              const machinePrice = hasVariations && priceRange
+                ? priceRange.min
+                : effectivePrice;
+              const machinePriceCeiling =
+                hasVariations && priceRange && priceRange.min !== priceRange.max
+                  ? priceRange.max
+                  : null;
+
               return (
                 <Card
                   key={uniqueKey}
-                  className="relative overflow-hidden hover:shadow-xl transition-all duration-300 border border-slate-200 rounded-xl"
+                  className="relative overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm transition-all duration-300 hover:shadow-md"
                 >
                   <Link
                     href={`/product/${getProductSlug(product)}`}
@@ -381,155 +389,110 @@ const PaginatedProducts: React.FC<PaginatedProductsProps> = ({
                     className="absolute inset-0 z-[1] cursor-pointer touch-manipulation rounded-[inherit] [-webkit-tap-highlight-color:transparent]"
                     aria-label={`View ${product.name}`}
                   />
-                  <div className="relative z-[2] pointer-events-none">
-                  {/* Image at top with tall frame – fit inside card, no overflow */}
-                  <div className="w-full h-64 sm:h-80 bg-slate-50 border-b overflow-hidden flex items-center justify-center">
-                    <ProductImagePreview
-                      itemName={product.sku}
-                      productName={product.name}
-                      imageUrl={imageUrl}
-                      hasImage={productHasImage}
-                      isLoading={needsBatchImages ? isImageLoading : false}
-                      width={960}
-                      height={540}
-                      className="w-full h-full"
-                      objectFit="contain"
-                      fill
-                      showPreview={false}
-                    />
-                  </div>
-
-                  {/* Professional quotation layout */}
-                  <div className="p-6 sm:p-7 flex flex-col md:flex-row md:items-start md:justify-between gap-6">
-                    {/* Left: title, meta, description */}
-                    <div className="space-y-3 flex-1">
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="space-y-1">
-                          <h3 className="font-semibold text-lg sm:text-xl text-slate-900">
-                            {product.name}
-                          </h3>
-                          {product.sku && (
-                            <p className="text-xs text-slate-500 tracking-wide uppercase">
-                              Item code: <span className="font-medium">{product.sku}</span>
-                            </p>
-                          )}
-                        </div>
-                        <div className="flex flex-col items-end gap-1">
-                          <Badge
-                            variant="outline"
-                            className="text-xs font-semibold bg-amber-50 text-amber-800 border-amber-300"
-                          >
-                            Quotation Item
-                          </Badge>
-                          {hasVariations && (
-                            <Badge
-                              variant="outline"
-                              className="border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[9px] font-semibold uppercase leading-tight tracking-wide text-blue-800"
-                            >
-                              {product.product_variations.length} configurations
-                            </Badge>
-                          )}
-                          {isOutOfStock && !product.enable_quote_request && (
-                            <Badge variant="destructive" className="text-xs font-semibold">
-                              Out of Stock
-                            </Badge>
-                          )}
-                        </div>
+                  <div className="relative z-[2] grid grid-cols-1 items-center gap-4 p-3 pointer-events-none sm:p-4 md:grid-cols-2 md:gap-6 lg:gap-8 lg:p-5">
+                    <div className="min-w-0">
+                      <div
+                        className="flex w-full items-center justify-center overflow-hidden rounded-xl bg-[#f4f6f8]"
+                        style={{ aspectRatio: "4 / 3" }}
+                      >
+                        <ProductImagePreview
+                          itemName={product.sku || product.name}
+                          productName={product.name}
+                          imageUrl={imageUrl}
+                          hasImage={productHasImage}
+                          isLoading={needsBatchImages ? isImageLoading : false}
+                          width={960}
+                          height={540}
+                          className="h-full w-full"
+                          objectFit="contain"
+                          fill
+                          showPreview={false}
+                        />
                       </div>
-
-                      {product.short_description && (
-                        <MachineCardDescription html={product.short_description} />
-                      )}
                     </div>
 
-                    {/* Right: price, stock, actions */}
-                    <div className="flex flex-col items-end gap-3 min-w-[220px]">
-                      <div className="text-right">
-                        {hasVariations ? (
-                          priceRange ? (
-                            <div className="flex flex-col items-end">
-                              <span className="text-xs uppercase tracking-wide text-slate-500">
-                                Price range
-                              </span>
-                              <span className="font-semibold text-lg text-primary">
-                                From{" "}
-                                {formatPrice(
-                                  priceRange.min,
-                                  product.currency || storeCurrency
-                                )}
-                              </span>
-                              {priceRange.min !== priceRange.max && (
-                                <span className="text-xs text-slate-500">
-                                  Up to{" "}
-                                  {formatPrice(
-                                    priceRange.max,
-                                    product.currency || storeCurrency
-                                  )}
-                                </span>
-                              )}
-                            </div>
-                          ) : (
-                            <div className="flex flex-col items-end">
-                              <span className="text-xs uppercase tracking-wide text-slate-500">
-                                Starting from
-                              </span>
-                              <span className="font-semibold text-lg text-primary">
-                                {formatPrice(
-                                  effectivePrice,
-                                  product.currency || storeCurrency
-                                )}
-                              </span>
-                            </div>
-                          )
-                        ) : (
-                          <div className="flex flex-col items-end">
-                            <span className="text-xs uppercase tracking-wide text-slate-500">
-                              Estimated price
-                            </span>
-                            <span className="font-semibold text-lg text-primary">
+                    <div className="flex min-w-0 flex-1 flex-col justify-center py-1 md:py-3 md:pr-2">
+                      <h3 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
+                        {product.name}
+                      </h3>
+                      {product.sku && (
+                        <p className="mt-1 text-[11px] font-medium uppercase tracking-wide text-slate-400">
+                          Item code: {product.sku}
+                        </p>
+                      )}
+
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <Badge
+                          variant="outline"
+                          className="rounded-full border-amber-200 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800"
+                        >
+                          Quotation Item
+                        </Badge>
+                        {hasVariations && (
+                          <Badge
+                            variant="outline"
+                            className="rounded-full border-sky-200 bg-sky-50 px-3 py-1 text-[11px] font-semibold uppercase tracking-wide text-sky-700"
+                          >
+                            {product.product_variations.length} configurations
+                          </Badge>
+                        )}
+                        {isOutOfStock && !product.enable_quote_request && (
+                          <Badge variant="destructive" className="rounded-full text-xs font-semibold">
+                            Out of Stock
+                          </Badge>
+                        )}
+                      </div>
+
+                      <div className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+                        <div className="min-w-0 flex-1">
+                          {product.short_description && (
+                            <MachineCardDescription html={product.short_description} />
+                          )}
+                        </div>
+
+                        <div className="flex shrink-0 flex-col items-end gap-1.5 sm:pl-4">
+                          <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                            Starting from
+                          </span>
+                          <span className="text-2xl font-bold leading-none text-primary sm:text-3xl">
+                            {formatPrice(
+                              machinePrice,
+                              product.currency || storeCurrency
+                            )}
+                          </span>
+                          {machinePriceCeiling != null && (
+                            <span className="text-xs text-slate-400">
+                              Up to{" "}
                               {formatPrice(
-                                effectivePrice,
+                                machinePriceCeiling,
                                 product.currency || storeCurrency
                               )}
                             </span>
-                            {productHasDiscount && (
-                              <span className="text-xs text-slate-400 line-through">
-                                {formatPrice(
-                                  basePriceForDisplay,
-                                  product.currency || storeCurrency
-                                )}
+                          )}
+                          {!hasVariations && productHasDiscount && (
+                            <span className="text-xs text-slate-400 line-through">
+                              {formatPrice(
+                                basePriceForDisplay,
+                                product.currency || storeCurrency
+                              )}
+                            </span>
+                          )}
+                          <div className="mt-1 flex items-center gap-1.5 text-sm">
+                            {productStock > 0 ? (
+                              <span className="inline-flex items-center gap-1.5 font-medium text-emerald-600">
+                                <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                                {productStock} in stock
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5 font-medium text-amber-600">
+                                <span className="h-2 w-2 rounded-full bg-amber-500" />
+                                Built to order
                               </span>
                             )}
                           </div>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-2 text-xs text-slate-600">
-                        {productStock > 0 ? (
-                          <>
-                            <span className="inline-flex items-center gap-1">
-                              <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                              <span className="font-medium text-emerald-700">
-                                {productStock} in stock
-                              </span>
-                            </span>
-                            {product.type === "variable" && (
-                              <span className="text-slate-500">
-                                ({product.product_variations?.length || 0} configurations)
-                              </span>
-                            )}
-                          </>
-                        ) : (
-                          <span className="inline-flex items-center gap-1">
-                            <span className="w-2 h-2 rounded-full bg-amber-500" />
-                            <span className="font-medium text-amber-700">
-                              Built to order
-                            </span>
-                          </span>
-                        )}
+                        </div>
                       </div>
                     </div>
-                  </div>
                   </div>
                 </Card>
               );

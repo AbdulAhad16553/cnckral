@@ -180,16 +180,21 @@ async createSalesOrder(data: any): Promise<ERPNextResponse<any>> {
   ): Promise<{ data: T[]; ok: boolean }> {
     const all: T[] = [];
     let offset = 0;
+    let previousFirst = "";
 
-    for (let page = 0; page < 40; page++) {
+    for (let page = 0; page < 200; page++) {
       const res = await this.getList<T>(doctype, filters, fields, pageSize, offset);
       if ((res.status && res.status >= 400) || !res.data) {
-        return { data: all, ok: page > 0 };
+        return { data: all, ok: all.length > 0 };
       }
       if (res.data.length === 0) break;
+
+      const firstKey = String((res.data[0] as any)?.name ?? "");
+      if (previousFirst && firstKey && firstKey === previousFirst) break;
+      previousFirst = firstKey;
+
       all.push(...res.data);
-      if (res.data.length < pageSize) break;
-      offset += pageSize;
+      offset += res.data.length;
     }
 
     return { data: all, ok: true };
